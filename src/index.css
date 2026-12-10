@@ -340,3 +340,27 @@ h2 {
 .hud-center.good {
   color: #53ff9e;
 }
+
+/* тест-панель — только соло-режим */
+.test-panel {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(12, 6, 10, 0.75);
+  border: 1px solid rgba(126, 226, 255, 0.35);
+  pointer-events: auto;
+}
+.hudbar.solo .test-panel {
+  display: flex;
+}
+.test-label {
+  color: #7ee2ff;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 2px;
+}
