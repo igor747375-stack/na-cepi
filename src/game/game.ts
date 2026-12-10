@@ -1,12 +1,15 @@
 /**
- * game.ts — оркестратор «На цепи»: состояния, сеть, синхронизация, камера, цикл.
+ * game.ts — оркестратор «На цепи»: состояния, сеть, синхронизация, камера, цикл, меню.
  *
  * Сетевая модель: хост авторитетен. Хост гоняет физику (оба персонажа) и шлёт снапшоты 20 Гц;
  * гость шлёт свой ввод 30 Гц и рендерит интерполированные снапшоты с задержкой 120 мс.
- * Оба игрока на разных ПК: онлайн — P2P через PeerJS, локально — BroadcastChannel между вкладками.
+ * Онлайн — P2P через PeerJS, локально — BroadcastChannel между вкладками.
  */
 
 import * as THREE from "three";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { GameLoop } from "./engine";
 import { Input } from "./input";
 import { GAME_CONFIG } from "./config";
@@ -17,6 +20,10 @@ import { Sim, EMPTY_CMD, InputCmd } from "./physics";
 import { Hud } from "./hud";
 import { NetClient, PeerNet, LocalNet, genCode, Role } from "./net";
 import { Sfx } from "./audio";
+import {
+  GUEST_DEFAULT_LOOK, Look, Settings,
+  loadLook, loadSettings, saveLook, saveSettings,
+} from "./customize";
 
 type State = "title" | "joining" | "playing" | "win" | "error";
 
@@ -54,7 +61,6 @@ export class Game {
   private transports: NetClient[] = [];
   private role: Role = "host";
   private myIdx = 0;
-  private begun = false;
   private guestBegun = false;
   private guestLinked = false;
   private lastGuestMsgAt = 0;
@@ -65,6 +71,9 @@ export class Game {
   private layout: TowerLayout | null = null;
   private world: World | null = null;
   private chars: Humanoid[] = [];
+  private charLooks: Look[] = [loadLook(), { ...GUEST_DEFAULT_LOOK }];
+  private myLook: Look;
+  private settings: Settings;
   private sim: Sim | null = null;
 
   private camYaw = 0;
@@ -80,16 +89,37 @@ export class Game {
     { x: 0, y: 0, z: 0, grounded: false, vy: 0, phase: 0 },
   ];
   private chainTautPrev = false;
+  private stepPhasePrev = 0;
+
+  // свечение (bloom) — «высокое» качество из настроек
+  private composer: EffectComposer | null = null;
+  private bloomOn = true;
+
+  // вращающееся превью персонажа в меню
+  private preview: {
+    renderer: THREE.WebGLRenderer;
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    char: Humanoid;
+  } | null = null;
+  private previewLookKey = "";
 
   constructor(private canvas: HTMLCanvasElement) {
+    this.settings = loadSettings();
+    this.myLook = loadLook();
+    this.charLooks[0] = { ...this.myLook };
+
     this.renderer = new THREE.WebGLRenderer({ canvas, preserveDrawingBuffer: true, antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.bloomOn = this.settings.quality === "high";
 
     this.camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 220);
     this.input = new Input(canvas);
+    this.applySettings();
+
     const overlay = document.getElementById("ui-overlay") ?? canvas.parentElement ?? document.body;
     this.hud = new Hud(overlay, {
       onCreate: () => { this.sfx.click(); this.startOnline("host", genCode()); },
@@ -103,7 +133,15 @@ export class Game {
       onResume: () => this.setOverlayPause(false),
       onRestart: () => this.restart(),
       onMenu: () => { this.sfx.click(); this.toMenu(); },
-    });
+      onExit: () => this.hud.show("exit"),
+      onLookChange: (look) => this.onLookChange(look),
+      onSettingsChange: (s) => this.onSettingsChange(s),
+      onUiSound: (kind) => {
+        if (kind === "hover") this.sfx.hover();
+        else if (kind === "back") this.sfx.back();
+        // click звучит у вызывающей кнопки сам
+      },
+    }, this.myLook, this.settings);
 
     // фон титульника: живая башня за меню
     void this.buildWorld(genCode(), false).then(() => {
@@ -126,9 +164,10 @@ export class Game {
     (window as unknown as Record<string, unknown>).__debugGame = () => ({
       state: this.state, role: this.role, frame: this.frame,
       guestCmd: { ...this.guestCmd }, sim: !!this.sim, snaps: this.snaps.length,
-      code: this.code,
+      code: this.code, screen: this.hud.current,
+      input: { mx: this.input.moveX, mz: this.input.moveZ, paused: this.overlayPaused },
+      wish: this.wishDir(),
     });
-    // тестовые хуки: форс-смерть от лавы и форс-телепорт на вершину
     (window as unknown as Record<string, unknown>).__debugApi = {
       kill: () => { if (this.sim) this.sim.lavaY = this.sim.bodies[0].translation().y + 5; },
       winNow: () => {
@@ -148,6 +187,75 @@ export class Game {
   }
 
   // -------------------------------------------------------------------------
+  // Настройки и внешность
+  // -------------------------------------------------------------------------
+
+  private applySettings(): void {
+    this.input.setSens(this.settings.sens);
+    this.input.setInvertY(this.settings.invertY);
+    this.sfx.setVolume(this.settings.volume);
+    const wantBloom = this.settings.quality === "high";
+    if (wantBloom && !this.composer) this.buildComposer();
+    this.bloomOn = wantBloom && !!this.composer;
+  }
+
+  private buildComposer(): void {
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(new THREE.Scene(), this.camera)); // сцена подменяется в render
+    const bloom = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.55, 0.55, 0.78,
+    );
+    this.composer.addPass(bloom);
+  }
+
+  private onSettingsChange(s: Settings): void {
+    this.settings = { ...s };
+    saveSettings(this.settings);
+    this.applySettings();
+  }
+
+  private onLookChange(look: Look): void {
+    this.myLook = { ...look };
+    saveLook(this.myLook);
+    this.charLooks[this.myIdx] = { ...this.myLook };
+    if (this.world && this.state !== "title" && this.state !== "joining") {
+      this.rebuildChar(this.myIdx);
+    }
+    this.previewLookKey = ""; // превью пересоберётся
+    // напарник должен увидеть нашу новую шляпу
+    this.broadcast({ t: "look", color: this.myLook.color, hat: this.myLook.hat });
+  }
+
+  private applyRemoteLook(idx: number, msg: Record<string, unknown>): void {
+    const color = Number(msg.color);
+    const hat = String(msg.hat ?? "none");
+    if (typeof color !== "number" || Number.isNaN(color)) return;
+    this.charLooks[idx] = { color, hat: hat as Look["hat"] };
+    if (this.world && (this.state === "playing" || this.state === "win")) {
+      this.rebuildChar(idx);
+    }
+  }
+
+  /** Пересобрать модель персонажа i с новой внешностью (сохраняя позу). */
+  private rebuildChar(i: number): void {
+    if (!this.world) return;
+    const old = this.chars[i];
+    const pos = old ? old.group.position.clone() : null;
+    const rotY = old ? old.group.rotation.y : 0;
+    if (old) {
+      this.world.scene.remove(old.group);
+      old.dispose();
+    }
+    const look = this.charLooks[i] ?? this.myLook;
+    const c = buildHumanoid(look.color, look.hat);
+    if (pos) c.group.position.copy(pos);
+    c.group.rotation.y = rotY;
+    this.chars[i] = c;
+    this.world.scene.add(c.group);
+  }
+
+  // -------------------------------------------------------------------------
   // Жизненный цикл мира
   // -------------------------------------------------------------------------
 
@@ -156,10 +264,9 @@ export class Game {
     this.code = code;
     this.layout = generateTower(seedFromCode(code));
     this.world = new World(this.layout);
-    const c1 = buildHumanoid(GAME_CONFIG.COLORS.p1);
-    const c2 = buildHumanoid(GAME_CONFIG.COLORS.p2);
-    this.chars = [c1, c2];
-    this.world.scene.add(c1.group, c2.group);
+    this.chars = [];
+    this.rebuildChar(0);
+    this.rebuildChar(1);
     this.hud.setLobby(code);
     if (playable) {
       this.sim = await Sim.create(this.layout);
@@ -189,16 +296,13 @@ export class Game {
   // Сеть
   // -------------------------------------------------------------------------
 
-  /**
-   * Двойной транспорт: PeerNet (онлайн P2P) + LocalNet (BroadcastChannel между вкладками).
-   * Кто первым соединился — тот и есть канал; снапшоты/ввод шлём через оба (второй — в пустоту).
-   */
   private startOnline(want: Role, code: string): void {
     this.teardownNet();
     this.guestCmd = { ...EMPTY_CMD };
     this.role = want;
     this.myIdx = want === "host" ? 0 : 1;
-    this.begun = false;
+    // свой цвет остаётся своим независимо от роли; «второй» слот — для напарника
+    this.charLooks[this.myIdx] = { ...this.myLook };
     this.guestBegun = false;
     this.guestLinked = false;
     this.state = want === "host" ? "playing" : "joining";
@@ -226,11 +330,17 @@ export class Game {
     for (const t of this.transports) t.send(msg);
   }
 
+  private sendMyLook(): void {
+    this.broadcast({ t: "look", color: this.myLook.color, hat: this.myLook.hat });
+  }
+
   private netHandlers() {
     return {
       onOpen: (role: Role) => {
-        if (role === "guest" && !this.guestBegun) this.hud.setJoinText("Соединились. Ждём старт…");
-        void role;
+        if (role === "guest") {
+          this.hud.setJoinText("Соединились. Ждём старт…");
+          this.sendMyLook();
+        }
       },
       onPeerConnect: () => {
         if (this.guestLinked) return;
@@ -238,6 +348,7 @@ export class Game {
         this.sfx.join();
         this.hud.setLobbyStatus("Напарник в игре! Цепь натянута.");
         if (this.state === "playing") this.hud.show("hud");
+        this.sendMyLook();
         this.broadcast({ t: "start", code: this.code });
         if (this.sim) this.broadcast(this.sim.snapshot());
       },
@@ -251,6 +362,9 @@ export class Game {
           };
         } else if (msg.t === "hb" && this.role === "host") {
           this.lastGuestMsgAt = performance.now();
+        } else if (msg.t === "look") {
+          // внешность напарника (хост получает от гостя и наоборот)
+          this.applyRemoteLook(this.role === "host" ? 1 : 0, msg);
         } else if (msg.t === "start" && this.role === "guest" && !this.guestBegun) {
           this.guestBegun = true;
           void this.beginGuest(String(msg.code ?? "KIMI"));
@@ -267,7 +381,6 @@ export class Game {
       },
       onClose: () => this.announceDrop(),
       onError: (msg: string) => {
-        // игра уже идёт через второй транспорт — одиночный сбой PeerNet не должен всё ронять
         if (this.state === "playing" || this.state === "win" || this.guestBegun || this.guestLinked) return;
         this.state = "error";
         this.hud.showError(msg);
@@ -321,7 +434,6 @@ export class Game {
     this.sfx.click();
     const newCode = genCode();
     this.guestCmd = { ...EMPTY_CMD };
-    // грейс-период heartbeat: гость в экране победы молчал, дадим ему 3 с на переподключение
     this.lastGuestMsgAt = performance.now();
     this.dropAnnounced = false;
     this.broadcast({ t: "restart", code: newCode });
@@ -381,7 +493,6 @@ export class Game {
     const mz = this.input.moveZ;
     const mx = this.input.moveX;
     const sin = Math.sin(this.camYaw), cos = Math.cos(this.camYaw);
-    // forward = (-sin, -cos), right = (cos, -sin) — проверено под W/D из стартовой камеры
     let wx = -sin * mz + cos * mx;
     let wz = -cos * mz - sin * mx;
     const len = Math.hypot(wx, wz);
@@ -393,21 +504,26 @@ export class Game {
     this.t += dt;
     this.frame++;
 
-    // камера
     const look = this.input.consumeLook();
     this.camYaw += look.yaw;
     this.camPitch = Math.min(1.1, Math.max(-0.55, this.camPitch + look.pitch));
 
-    // глобальные клавиши
     if (this.input.consumeAction("KeyM")) this.hud.setMute(this.sfx.toggleMute());
     if (this.state === "playing") {
       const pauseKey = this.input.consumeAction("Escape") || this.input.consumeAction("KeyP");
       if (pauseKey) this.setOverlayPause(!this.overlayPaused);
     } else {
-      this.input.consumeAction("Escape");
+      // Escape в подменю титула — назад в главное меню
+      const inSubmenu = this.state === "title" &&
+        (this.hud.current === "char" || this.hud.current === "settings" || this.hud.current === "exit");
+      if (inSubmenu && this.input.consumeAction("Escape")) {
+        this.sfx.back();
+        this.hud.show("title");
+      } else {
+        this.input.consumeAction("Escape");
+      }
       this.input.consumeAction("KeyP");
     }
-    // Space на титуле = локальный режим (контракт самопроверки)
     if (this.state === "title" && this.input.consumeAction("Space")) {
       this.input.consumeAction("Space");
       this.startLocal();
@@ -415,7 +531,6 @@ export class Game {
 
     if (this.state !== "playing" || this.overlayPaused) return;
 
-    // heartbeat: гость шлёт hb в игре и на экране победы; тишина 3 с = обрыв
     if (this.role === "guest" && this.transports.length > 0 && this.frame % 30 === 0 &&
         (this.state === "playing" || this.state === "win")) {
       this.broadcast({ t: "hb" });
@@ -458,6 +573,12 @@ export class Game {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.composer?.setSize(window.innerWidth, window.innerHeight);
+    if (this.preview) {
+      this.preview.renderer.setSize(220, 220, false);
+      this.preview.camera.aspect = 1;
+      this.preview.camera.updateProjectionMatrix();
+    }
   };
 
   // -------------------------------------------------------------------------
@@ -510,6 +631,58 @@ export class Game {
   }
 
   // -------------------------------------------------------------------------
+  // Превью персонажа в меню
+  // -------------------------------------------------------------------------
+
+  private ensurePreview(): void {
+    const key = `${this.myLook.color}-${this.myLook.hat}`;
+    if (this.preview && this.previewLookKey === key) return;
+    this.disposePreview();
+    const host = this.hud.charPreviewHost();
+    if (!host) return;
+    const c = document.createElement("canvas");
+    c.width = c.height = 220;
+    host.innerHTML = "";
+    host.appendChild(c);
+    const renderer = new THREE.WebGLRenderer({ canvas: c, antialias: true, alpha: true });
+    renderer.setSize(220, 220, false);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const scene = new THREE.Scene();
+    scene.add(new THREE.HemisphereLight(0xffe0c0, 0x402028, 1.6));
+    const key1 = new THREE.DirectionalLight(0xffd9a8, 2.2);
+    key1.position.set(2, 3, 2.5);
+    scene.add(key1);
+    const rim = new THREE.DirectionalLight(0x7a5aff, 1.4);
+    rim.position.set(-2, 1.5, -2.5);
+    scene.add(rim);
+    const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 10);
+    camera.position.set(0, 1.15, 3.4);
+    camera.lookAt(0, 0.95, 0);
+    const char = buildHumanoid(this.myLook.color, this.myLook.hat);
+    scene.add(char.group);
+    this.preview = { renderer, scene, camera, char };
+    this.previewLookKey = key;
+  }
+
+  private disposePreview(): void {
+    if (!this.preview) return;
+    this.preview.char.dispose();
+    this.preview.renderer.dispose();
+    this.preview = null;
+    this.previewLookKey = "";
+  }
+
+  private updatePreview(dt: number): void {
+    if (!this.preview) return;
+    this.preview.char.group.rotation.y += dt * 1.1;
+    this.preview.char.update(dt, {
+      speed: 0, grounded: true, vy: 0, pulling: false,
+      phase: performance.now() / 1000 * 1.4,
+    });
+    this.preview.renderer.render(this.preview.scene, this.preview.camera);
+  }
+
+  // -------------------------------------------------------------------------
   // Рендер
   // -------------------------------------------------------------------------
 
@@ -517,6 +690,14 @@ export class Game {
     void alpha;
     if (!this.world) return;
     const dt = 1 / 60;
+
+    // превью в меню персонажа живёт своей жизнью
+    if (this.state === "title" && this.hud.current === "char") {
+      this.ensurePreview();
+      this.updatePreview(dt);
+    } else if (this.preview) {
+      this.disposePreview();
+    }
 
     let lavaY: number;
     let falls = 0;
@@ -549,7 +730,6 @@ export class Game {
 
     this.world.setLava(lavaY);
 
-    // цепь
     const a = this.charPos(0).add(new THREE.Vector3(0, CHAIN_WAIST, 0));
     const b = this.charPos(1).add(new THREE.Vector3(0, CHAIN_WAIST, 0));
     const dist = a.distanceTo(b);
@@ -558,7 +738,6 @@ export class Game {
     if (taut && !this.chainTautPrev) this.sfx.taut();
     this.chainTautPrev = taut;
 
-    // камера
     if (this.state === "title" || this.state === "joining" || this.state === "error") {
       const oy = 34 + Math.sin(this.t * 0.1) * 6;
       this.camera.position.set(Math.sin(this.t * 0.07) * 34, oy, Math.cos(this.t * 0.07) * 34);
@@ -576,7 +755,15 @@ export class Game {
     this.world.update(dt, this.t, this.camera.position.y);
     this.hud.updateHud(this.maxHeight(), falls, timeSec, this.t);
 
-    this.renderer.render(this.world.scene, this.camera);
+    if (this.bloomOn && this.composer) {
+      // RenderPass.scene подменяем текущей сценой мира
+      const rp = this.composer.passes[0] as RenderPass;
+      rp.scene = this.world.scene;
+      rp.camera = this.camera;
+      this.composer.render();
+    } else {
+      this.renderer.render(this.world.scene, this.camera);
+    }
     window.__GAME_READY__ = true;
   }
 
@@ -591,6 +778,11 @@ export class Game {
     const vy = dt > 0 ? (y - prev.y) / dt : 0;
     const speed = dt > 0 ? Math.hypot(x - prev.x, z - prev.z) / dt : 0;
     if (grounded && !prev.grounded && prev.vy < -4) this.sfx.land();
+    // шаги: каждый полу-оборот фазы бега — звук шага
+    if (grounded && speed > 1) {
+      const steps = Math.floor(prev.phase / Math.PI);
+      if (Math.floor((prev.phase + speed * dt * 2.4) / Math.PI) !== steps) this.sfx.footstep();
+    }
     prev.x = x; prev.y = y; prev.z = z;
     prev.grounded = grounded;
     prev.vy = vy;
@@ -607,9 +799,11 @@ export class Game {
     this.teardownNet();
     window.removeEventListener("resize", this.onResize);
     this.canvas.removeEventListener("pointerdown", this.onCanvasClick);
+    this.disposePreview();
     this.hud.destroy();
     this.clearWorld();
     this.input.dispose();
+    this.composer?.dispose();
     this.renderer.dispose();
     delete window.__gameProbe;
     window.__GAME_READY__ = false;
