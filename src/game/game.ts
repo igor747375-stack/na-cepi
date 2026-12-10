@@ -61,6 +61,7 @@ export class Game {
   private transports: NetClient[] = [];
   private role: Role = "host";
   private myIdx = 0;
+  private solo = false; // тренировка: без сети, партнёр — болванка
   private guestBegun = false;
   private guestLinked = false;
   private lastGuestMsgAt = 0;
@@ -129,6 +130,8 @@ export class Game {
         this.startOnline("guest", code.toUpperCase());
       },
       onLocal: () => { this.sfx.click(); this.startLocal(); },
+      onSolo: () => { this.sfx.click(); this.startSolo(); },
+      onTest: (kind) => this.onTestAction(kind),
       onCopy: (code) => this.copyInvite(code),
       onResume: () => this.setOverlayPause(false),
       onRestart: () => this.restart(),
@@ -164,7 +167,9 @@ export class Game {
     (window as unknown as Record<string, unknown>).__debugGame = () => ({
       state: this.state, role: this.role, frame: this.frame,
       guestCmd: { ...this.guestCmd }, sim: !!this.sim, snaps: this.snaps.length,
-      code: this.code, screen: this.hud.current,
+      code: this.code, screen: this.hud.current, solo: this.solo,
+      fly: this.sim?.flyMode ?? false, lavaPaused: this.sim?.lavaPaused ?? false,
+      cp: this.sim?.cpIdx ?? 0, lavaY: this.sim?.lavaY ?? 0,
       input: { mx: this.input.moveX, mz: this.input.moveZ, paused: this.overlayPaused },
       wish: this.wishDir(),
     });
@@ -269,7 +274,7 @@ export class Game {
     this.rebuildChar(1);
     this.hud.setLobby(code);
     if (playable) {
-      this.sim = await Sim.create(this.layout);
+      this.sim = await Sim.create(this.layout, { solo: this.solo });
       this.sim.onEvent = (e) => this.onSimEvent(e);
       for (let i = 0; i < 2; i++) {
         const s = this.sim.charState(i);
@@ -298,6 +303,8 @@ export class Game {
 
   private startOnline(want: Role, code: string): void {
     this.teardownNet();
+    this.solo = false;
+    this.hud.setSolo(false);
     this.guestCmd = { ...EMPTY_CMD };
     this.role = want;
     this.myIdx = want === "host" ? 0 : 1;
@@ -324,6 +331,47 @@ export class Game {
 
   private startLocal(): void {
     this.startOnline("host", genCode());
+  }
+
+  /** Соло-тренировка: без сети, партнёр-болванка, тест-инструменты (F/L/K/J). */
+  private startSolo(): void {
+    this.teardownNet();
+    this.solo = true;
+    this.hud.setSolo(true);
+    this.guestCmd = { ...EMPTY_CMD };
+    this.role = "host";
+    this.myIdx = 0;
+    this.charLooks[0] = { ...this.myLook };
+    this.charLooks[1] = { ...GUEST_DEFAULT_LOOK };
+    this.guestBegun = false;
+    this.guestLinked = false;
+    this.dropAnnounced = false;
+    this.state = "playing";
+    this.hud.setTitleError("");
+    const code = genCode();
+    void this.buildWorld(code, true).then(() => {
+      this.state = "playing";
+      this.hud.setLobby("ТРЕН");
+      this.hud.show("hud");
+      this.hud.flash("ТРЕНИРОВКА: F — полёт · L — лава · K — чекпоинт + · J — назад на чекпоинт", "good");
+    });
+  }
+
+  private onTestAction(kind: "fly" | "lava" | "cp" | "resp"): void {
+    if (!this.solo || !this.sim || this.state !== "playing") return;
+    if (kind === "fly") {
+      this.sim.flyMode = !this.sim.flyMode;
+      this.hud.flash(this.sim.flyMode ? "ПОЛЁТ: Space — вверх · C — вниз" : "ПОЛЁТ ВЫКЛ", "good");
+    } else if (kind === "lava") {
+      this.sim.lavaPaused = !this.sim.lavaPaused;
+      this.hud.flash(this.sim.lavaPaused ? "ЛАВА ОСТАНОВЛЕНА" : "ЛАВА ПОШЛА", "bad");
+    } else if (kind === "cp") {
+      this.sim.teleportToCheckpoint(this.sim.cpIdx + 1);
+      this.hud.flash(`ЧЕКПОИНТ ${this.sim.cpIdx + 1}`, "good");
+    } else {
+      this.sim.respawnQuiet();
+      this.hud.flash("НА ЧЕКПОИНТЕ", "good");
+    }
   }
 
   private broadcast(msg: unknown): void {
@@ -439,12 +487,15 @@ export class Game {
     this.broadcast({ t: "restart", code: newCode });
     void this.buildWorld(newCode, true).then(() => {
       this.state = "playing";
-      this.hud.show(this.guestLinked ? "hud" : "lobby");
+      if (this.solo) this.hud.setLobby("ТРЕН");
+      this.hud.show(this.solo || this.guestLinked ? "hud" : "lobby");
     });
   }
 
   private toMenu(): void {
     this.teardownNet();
+    this.solo = false;
+    this.hud.setSolo(false);
     this.guestLinked = false;
     this.overlayPaused = false;
     this.state = "title";
@@ -470,7 +521,7 @@ export class Game {
       const falls = this.sim?.falls ?? 0;
       const m = Math.floor(time / 60);
       const s = Math.floor(time % 60);
-      this.hud.showWin(`Время: ${m}:${String(s).padStart(2, "0")} · Падений в лаву: ${falls}`, true);
+      this.hud.showWin(`Время: ${m}:${String(s).padStart(2, "0")} · Падений в лаву: falls`, true);
     }
     this.broadcast({ t: "ev", k: e });
   }
@@ -541,9 +592,21 @@ export class Game {
 
     const pull = this.input.isDown("KeyE");
 
+    // тест-инструменты соло-режима
+    if (this.solo && this.sim) {
+      if (this.input.consumeAction("KeyF")) this.onTestAction("fly");
+      if (this.input.consumeAction("KeyL")) this.onTestAction("lava");
+      if (this.input.consumeAction("KeyK")) this.onTestAction("cp");
+      if (this.input.consumeAction("KeyJ")) this.onTestAction("resp");
+    }
+
     if (this.role === "host" && this.sim) {
       const { wx, wz } = this.wishDir();
-      const myCmd: InputCmd = { wx, wz, jump: this.input.consumeAction("Space"), pull };
+      const myCmd: InputCmd = {
+        wx, wz, jump: this.input.consumeAction("Space"), pull,
+        up: this.sim.flyMode && this.input.isDown("Space"),
+        down: this.input.isDown("KeyC"),
+      };
       this.sim.step(dt, myCmd, this.guestCmd);
       this.guestCmd.jump = false;
       if (this.frame % 3 === 0) this.broadcast(this.sim.snapshot());
