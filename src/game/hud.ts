@@ -14,6 +14,8 @@ export interface HudCallbacks {
   onCreate: () => void;
   onJoin: (code: string) => void;
   onLocal: () => void;
+  onSolo: () => void;
+  onTest: (kind: "fly" | "lava" | "cp" | "resp") => void;
   onCopy: (code: string) => void;
   onResume: () => void;
   onRestart: () => void;
@@ -57,6 +59,7 @@ export class Hud {
               <button class="btn" data-a="settings">Настройки</button>
             </div>
             <button class="btn ghost" data-a="local" data-testid="btn-local">Локально — две вкладки (Space)</button>
+            <button class="btn ghost" data-a="solo">Тренировка — соло (тест-режим)</button>
             <button class="btn ghost" data-a="exit">Выход</button>
           </div>
           <p class="hint">WASD — движение · Space — прыжок · E — подтянуть напарника · мышь — камера · M — звук</p>
@@ -151,6 +154,13 @@ export class Hud {
           <div class="hud-sub" data-e="muteState">M — звук вкл</div>
         </div>
         <div class="hud-center" data-e="flash"></div>
+        <div class="test-panel">
+          <span class="test-label">ТЕСТ</span>
+          <button class="btn mini" data-a="soloFly" title="F">F · полёт</button>
+          <button class="btn mini" data-a="soloLava" title="L">L · лава</button>
+          <button class="btn mini" data-a="soloCp" title="K">K · чекпоинт +</button>
+          <button class="btn mini" data-a="soloResp" title="J">J · на чекпоинт</button>
+        </div>
       </div>`;
 
     this.root.querySelectorAll<HTMLElement>("[data-s]").forEach((el) => {
@@ -170,6 +180,11 @@ export class Hud {
       if (a === "create") { this.cb.onUiSound("click"); this.cb.onCreate(); }
       else if (a === "join") { this.cb.onUiSound("click"); this.cb.onJoin(this.getCodeInput()); }
       else if (a === "local") { this.cb.onUiSound("click"); this.cb.onLocal(); }
+      else if (a === "solo") { this.cb.onUiSound("click"); this.cb.onSolo(); }
+      else if (a === "soloFly") { this.cb.onUiSound("click"); this.cb.onTest("fly"); }
+      else if (a === "soloLava") { this.cb.onUiSound("click"); this.cb.onTest("lava"); }
+      else if (a === "soloCp") { this.cb.onUiSound("click"); this.cb.onTest("cp"); }
+      else if (a === "soloResp") { this.cb.onUiSound("click"); this.cb.onTest("resp"); }
       else if (a === "char") { this.cb.onUiSound("click"); this.show("char"); }
       else if (a === "settings") { this.cb.onUiSound("click"); this.show("settings"); }
       else if (a === "exit") { this.cb.onUiSound("click"); this.cb.onExit(); }
@@ -306,6 +321,11 @@ export class Hud {
       if (el.classList.contains("screen")) el.classList.toggle("visible", name === s);
     }
     this.root.querySelector(".hudbar")?.classList.toggle("visible", s === "hud" || s === "pause");
+  }
+
+  /** Панель тест-инструментов видна только в соло-режиме. */
+  setSolo(v: boolean): void {
+    this.root.querySelector(".hudbar")?.classList.toggle("solo", v);
   }
 
   setLobby(code: string): void {
