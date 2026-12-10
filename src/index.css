@@ -1,0 +1,238 @@
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #0b0e12;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+#game-root {
+  position: fixed;
+  inset: 0;
+}
+
+#game-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+#ui-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* ---------------- HUD ---------------- */
+#hud-root {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: #f3e9df;
+}
+
+.screen {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at center, rgba(20, 8, 10, 0.55), rgba(8, 3, 5, 0.85));
+  pointer-events: auto;
+}
+.screen.visible {
+  display: flex;
+}
+
+.panel {
+  text-align: center;
+  padding: 36px 48px;
+  border-radius: 18px;
+  background: rgba(16, 8, 12, 0.82);
+  border: 1px solid rgba(255, 122, 26, 0.35);
+  box-shadow: 0 0 60px rgba(255, 90, 26, 0.15), inset 0 0 40px rgba(0, 0, 0, 0.5);
+  max-width: 560px;
+}
+
+.title-panel h1 {
+  margin: 0 0 6px;
+  font-size: 64px;
+  letter-spacing: 10px;
+  color: #ffb066;
+  text-shadow: 0 0 24px rgba(255, 122, 26, 0.8), 0 4px 0 #5a1c05;
+}
+
+h2 {
+  margin: 0 0 14px;
+  font-size: 30px;
+  color: #ffb066;
+  text-shadow: 0 0 18px rgba(255, 122, 26, 0.6);
+}
+
+.sub {
+  color: #cbb2a0;
+  margin: 0 0 22px;
+  font-size: 15px;
+}
+
+.menu {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.btn {
+  pointer-events: auto;
+  cursor: pointer;
+  border: 1px solid rgba(255, 176, 102, 0.5);
+  background: rgba(70, 28, 12, 0.7);
+  color: #ffd9b3;
+  font-size: 16px;
+  padding: 12px 22px;
+  border-radius: 10px;
+  transition: transform 0.08s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.btn:hover {
+  background: rgba(120, 48, 16, 0.85);
+  box-shadow: 0 0 18px rgba(255, 122, 26, 0.45);
+  transform: translateY(-1px);
+}
+.btn:active {
+  transform: translateY(1px);
+}
+.btn.primary {
+  background: linear-gradient(180deg, #c85a12, #8a3a08);
+  font-weight: 700;
+}
+.btn.ghost {
+  background: rgba(30, 16, 20, 0.6);
+  border-color: rgba(160, 130, 140, 0.35);
+  color: #cbb2a0;
+}
+.btn.mini {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 6px;
+}
+
+.join-row {
+  display: flex;
+  gap: 8px;
+}
+.join-row input {
+  pointer-events: auto;
+  width: 110px;
+  text-align: center;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 6px;
+  text-transform: uppercase;
+  background: rgba(10, 5, 8, 0.8);
+  border: 1px solid rgba(255, 176, 102, 0.4);
+  border-radius: 10px;
+  color: #ffd9b3;
+  outline: none;
+}
+
+.hint {
+  margin: 20px 0 0;
+  font-size: 12px;
+  color: #8a7468;
+}
+.err {
+  min-height: 18px;
+  margin: 8px 0 0;
+  color: #ff6a5e;
+  font-size: 14px;
+}
+
+.bigcode {
+  font-size: 72px;
+  font-weight: 900;
+  letter-spacing: 16px;
+  color: #7ee2ff;
+  text-shadow: 0 0 30px rgba(80, 190, 255, 0.8);
+  margin: 10px 0 18px;
+  font-family: ui-monospace, Menlo, monospace;
+}
+
+.status {
+  color: #cbb2a0;
+  margin: 14px 0;
+}
+
+.row {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+}
+
+/* внутриигровой HUD */
+.hudbar {
+  position: absolute;
+  inset: 0;
+  display: none;
+  pointer-events: none;
+}
+.hudbar.visible {
+  display: block;
+}
+.hud-left {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+}
+.hud-height {
+  font-size: 40px;
+  font-weight: 900;
+  color: #ffb066;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+}
+.hud-sub {
+  font-size: 13px;
+  color: #cbb2a0;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+}
+.hud-right {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-end;
+}
+.hud-code {
+  font-size: 16px;
+  color: #7ee2ff;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+}
+.hud-center {
+  position: absolute;
+  top: 22%;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: 3px;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.9);
+}
+.hud-center.show {
+  opacity: 1;
+}
+.hud-center.bad {
+  color: #ff5a3a;
+}
+.hud-center.good {
+  color: #53ff9e;
+}
