@@ -1,9 +1,11 @@
 /**
  * characters.ts — процедурные человечки: голова, тело, руки с локтями, ноги с коленями.
- * Конечности болтаются от скорости и состояния (бег / вис / падение / подтяжка) — угар из коробки.
+ * Надевать можно кепку, цилиндр, рога, бандану или нимб — смотря чей день рождения.
+ * Конечности болтаются от скорости и состояния (бег / вис / падение / подтяжка).
  */
 
 import * as THREE from "three";
+import type { Hat } from "./customize";
 
 export interface Humanoid {
   group: THREE.Group;
@@ -50,11 +52,11 @@ function limb(
   return { pivot, seg2, dispose: disposables.map((d) => d) };
 }
 
-export function buildHumanoid(color: number): Humanoid {
+export function buildHumanoid(color: number, hat: Hat = "none"): Humanoid {
   const disposables: (() => void)[] = [];
   const track = <T extends { dispose(): void }>(d: T): T => { disposables.push(() => d.dispose()); return d; };
 
-  const bodyMat = track(new THREE.MeshStandardMaterial({ color, roughness: 0.65, flatShading: true }));
+  const bodyMat = track(new THREE.MeshStandardMaterial({ color, roughness: 0.6, flatShading: true }));
   const darkMat = track(new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.62), roughness: 0.7, flatShading: true }));
   const skinMat = track(new THREE.MeshStandardMaterial({ color: 0xffd9b3, roughness: 0.8, flatShading: true }));
   const eyeMat = track(new THREE.MeshStandardMaterial({ color: 0x1a1a22, roughness: 0.4 }));
@@ -67,9 +69,15 @@ export function buildHumanoid(color: number): Humanoid {
   torso.position.y = 1.06;
   group.add(torso);
 
+  // поясок — чтоб тело не сливалось в один цвет
+  const beltG = track(new THREE.BoxGeometry(0.46, 0.08, 0.28));
+  const belt = new THREE.Mesh(beltG, eyeMat);
+  belt.position.y = 0.86;
+  group.add(belt);
+
   const pelvisG = track(new THREE.BoxGeometry(0.4, 0.18, 0.24));
   const pelvis = new THREE.Mesh(pelvisG, darkMat);
-  pelvis.position.y = 0.76;
+  pelvis.position.y = 0.74;
   group.add(pelvis);
 
   // голова + лицо
@@ -83,11 +91,57 @@ export function buildHumanoid(color: number): Humanoid {
     eye.position.set(sx * 0.075, 1.53, 0.18);
     group.add(eye);
   }
-  // кепка-шлем
-  const capG = track(new THREE.SphereGeometry(0.225, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55));
-  const cap = new THREE.Mesh(capG, darkMat);
-  cap.position.y = 1.52;
-  group.add(cap);
+
+  // головной убор
+  const addHat = (h: Hat): void => {
+    if (h === "cap") {
+      const capG = track(new THREE.SphereGeometry(0.225, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55));
+      const cap = new THREE.Mesh(capG, darkMat);
+      cap.position.y = 1.52;
+      group.add(cap);
+      const brimG = track(new THREE.BoxGeometry(0.24, 0.03, 0.16));
+      const brim = new THREE.Mesh(brimG, darkMat);
+      brim.position.set(0, 1.58, 0.24);
+      group.add(brim);
+    } else if (h === "top") {
+      const crownG = track(new THREE.CylinderGeometry(0.13, 0.14, 0.26, 12));
+      const crown = new THREE.Mesh(crownG, eyeMat);
+      crown.position.y = 1.82;
+      group.add(crown);
+      const brimG = track(new THREE.CylinderGeometry(0.21, 0.21, 0.03, 14));
+      const brim = new THREE.Mesh(brimG, eyeMat);
+      brim.position.y = 1.7;
+      group.add(brim);
+    } else if (h === "horns") {
+      for (const sx of [-1, 1]) {
+        const hornG = track(new THREE.ConeGeometry(0.06, 0.2, 8));
+        const horn = new THREE.Mesh(hornG, bodyMat);
+        horn.position.set(sx * 0.16, 1.66, 0);
+        horn.rotation.z = -sx * 0.5;
+        group.add(horn);
+      }
+    } else if (h === "bandana") {
+      const bG = track(new THREE.SphereGeometry(0.225, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.5));
+      const b = new THREE.Mesh(bG, bodyMat);
+      b.position.y = 1.53;
+      group.add(b);
+      const tailG = track(new THREE.BoxGeometry(0.08, 0.2, 0.03));
+      const tail = new THREE.Mesh(tailG, bodyMat);
+      tail.position.set(0.05, 1.42, -0.22);
+      tail.rotation.z = 0.3;
+      group.add(tail);
+    } else if (h === "halo") {
+      const haloMat = track(new THREE.MeshStandardMaterial({
+        color: 0xffe27a, emissive: 0xffd23a, emissiveIntensity: 2.2,
+      }));
+      const haloG = track(new THREE.TorusGeometry(0.17, 0.028, 8, 24));
+      const halo = new THREE.Mesh(haloG, haloMat);
+      halo.position.y = 1.84;
+      halo.rotation.x = Math.PI / 2;
+      group.add(halo);
+    }
+  };
+  addHat(hat);
 
   // руки (плечо → локоть → кисть)
   const mkArm = (side: number) => {
@@ -107,7 +161,7 @@ export function buildHumanoid(color: number): Humanoid {
     group.add(pivot);
     disposables.push(...dispose);
     const fg = track(new THREE.BoxGeometry(0.16, 0.09, 0.26));
-    const foot = new THREE.Mesh(fg, darkMat);
+    const foot = new THREE.Mesh(fg, eyeMat);
     foot.position.set(0, -0.36, 0.06);
     seg2.add(foot);
     return { pivot, seg2 };
@@ -182,7 +236,6 @@ export function buildHumanoid(color: number): Humanoid {
     legL.seg2.rotation.x = Math.max(0, kneeL); legR.seg2.rotation.x = Math.max(0, kneeR);
     torso.rotation.x = lean;
     head.position.y = 1.5 + headY;
-    cap.position.y = 1.52 + headY;
   };
 
   return {
