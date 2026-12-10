@@ -58,8 +58,8 @@ export class Input {
 
     on<KeyboardEvent>(window, "keydown", (e) => {
       if (e.repeat) return;
-      const m = KEYMAP[e.code];
-      if (m) this.held.add(e.code);
+      // held — для ВСЕХ клавиш: isDown("KeyE"/"Space"/"KeyC") работает, а не только WASD
+      this.held.add(e.code);
       this.actions.add(e.code); // e.g. "KeyE" / "Escape" / "Space" are consumed directly by code
       this.recomputeAxes();
     });
