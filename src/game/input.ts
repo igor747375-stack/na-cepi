@@ -34,6 +34,8 @@ export class Input {
   /** Instantaneous actions (true on the frame the key is pressed; auto-cleared once consumed). */
   readonly actions = new Set<string>();
   private held = new Set<string>();
+  private sensScale = 1;
+  private invertY = false;
   private touchMoveId: number | null = null;
   private touchAimId: number | null = null;
   private touchMoveOrigin = { x: 0, y: 0 };
@@ -71,8 +73,8 @@ export class Input {
     on(document, "visibilitychange", () => { if (document.hidden) this.resetAll(); });
     on<MouseEvent>(window, "mousemove", (e) => {
       if (document.pointerLockElement || e.buttons > 0) {
-        const sx = INPUT_CONFIG.MOUSE_SENS_X * (INPUT_CONFIG.INVERT_X ? -1 : 1);
-        const sy = INPUT_CONFIG.MOUSE_SENS_Y * (INPUT_CONFIG.INVERT_Y ? -1 : 1);
+        const sx = INPUT_CONFIG.MOUSE_SENS_X * this.sensScale * (INPUT_CONFIG.INVERT_X ? -1 : 1);
+        const sy = INPUT_CONFIG.MOUSE_SENS_Y * this.sensScale * (this.invertY ? -1 : 1);
         // mouse right => camera right (yaw decreases in a right-handed system); mouse up => camera up (pitch increases)
         this.yawDelta -= e.movementX * sx;
         this.pitchDelta += -e.movementY * sy;
@@ -168,6 +170,15 @@ export class Input {
   /** Is the key currently held (для зажимаемых клавиш вроде E). */
   isDown(code: string): boolean {
     return this.held.has(code);
+  }
+
+  /** Множитель чувствительности из настроек (1 = базовая). */
+  setSens(scale: number): void {
+    this.sensScale = Math.min(2.5, Math.max(0.3, scale));
+  }
+
+  setInvertY(v: boolean): void {
+    this.invertY = v;
   }
 }
 
