@@ -22,7 +22,13 @@ const port = server.address().port;
 const browser = await chromium.launch({
   executablePath: "/opt/ms-playwright/chromium-1247/chrome-linux64/chrome",
   headless: false,
-  args: ["--no-sandbox", "--disable-dev-shm-usage"],
+  args: [
+    "--no-sandbox", "--disable-dev-shm-usage",
+    // обе вкладки должны крутить rAF независимо от фокуса
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+  ],
 });
 
 const errorsA = [], errorsB = [];
@@ -60,6 +66,8 @@ const statusA = await A.textContent("[data-e='lobbyStatus']");
 console.log("A lobby status:", statusA.trim());
 
 // 1) хост двигается сам (локальная физика)
+await A.bringToFront();
+await A.waitForTimeout(200);
 const pA0 = await A.evaluate(() => window.__gameProbe());
 await A.keyboard.down("KeyW");
 await A.waitForTimeout(900);
@@ -69,6 +77,7 @@ const movedA = Math.hypot(pA1.x - pA0.x, pA1.z - pA0.z);
 console.log("HOST moved:", movedA.toFixed(2), "m", movedA > 1 ? "OK" : "FAIL");
 
 // 2) гость двигается (полный сетевой круг: ввод→хост→снапшот→рендер)
+await B.bringToFront();
 await B.waitForTimeout(400);
 const pB0 = await B.evaluate(() => window.__gameProbe());
 await B.keyboard.down("KeyD");
