@@ -2,6 +2,7 @@
  * physics.ts — авторитетная физика на хосте (Rapier).
  * Капсульные персонажи, верёвочный джойнт-цепь, кинематические платформы, лава.
  * Гость не запускает этот модуль вообще — он рендерит снапшоты.
+ * Соло-тренировка: партнёр-болванка на привязи, флаги flyMode/lavaPaused для тест-режима.
  */
 
 import * as RAPIER from "@dimforge/rapier3d-compat";
@@ -13,6 +14,8 @@ export interface InputCmd {
   wz: number;
   jump: boolean; // фронт нажатия
   pull: boolean; // E зажата — подтягивать напарника
+  up?: boolean;   // тест-режим: полёт вверх
+  down?: boolean; // тест-режим: полёт вниз
 }
 
 export const EMPTY_CMD: InputCmd = { wx: 0, wz: 0, jump: false, pull: false };
@@ -45,7 +48,14 @@ export class Sim {
 
   onEvent: (e: SimEvent) => void = () => {};
 
-  private constructor(private layout: TowerLayout) {
+  // соло-тренировка: напарник — болванка на спине, победа/смерть считаются по игроку 0
+  readonly solo: boolean;
+  flyMode = false;    // F — без гравитации, Space вверх / C вниз
+  lavaPaused = false; // L — лава стоит
+  private gravityOff = false;
+
+  private constructor(private layout: TowerLayout, opts?: { solo?: boolean }) {
+    this.solo = !!opts?.solo;
     this.world = new RAPIER.World({ x: 0, y: GAME_CONFIG.GRAVITY, z: 0 });
     this.world.timestep = 1 / 60;
 
@@ -85,14 +95,16 @@ export class Sim {
       this.charColliders.push(col);
     }
 
-    // цепь: верёвочный джойнт с максимальной длиной
-    const rope = RAPIER.JointData.rope(GAME_CONFIG.ROPE_LENGTH, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
-    this.world.createImpulseJoint(rope, this.bodies[0], this.bodies[1], true);
+    // цепь: верёвочный джойнт с максимальной длиной (в соло не нужен — болванка на привязи)
+    if (!this.solo) {
+      const rope = RAPIER.JointData.rope(GAME_CONFIG.ROPE_LENGTH, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
+      this.world.createImpulseJoint(rope, this.bodies[0], this.bodies[1], true);
+    }
   }
 
-  static async create(layout: TowerLayout): Promise<Sim> {
+  static async create(layout: TowerLayout, opts?: { solo?: boolean }): Promise<Sim> {
     await ensureRapier();
-    return new Sim(layout);
+    return new Sim(layout, opts);
   }
 
   private moverTarget(p: Platform, t: number): { x: number; y: number; z: number } {
@@ -125,10 +137,27 @@ export class Sim {
       m.body.setNextKinematicTranslation(target);
     }
 
+    // болванка-партнёр в соло: висит на привязи за спиной игрока, физики не мешает
+    if (this.solo) {
+      const p0 = this.bodies[0].translation();
+      this.bodies[1].setTranslation({ x: p0.x, y: p0.y + 0.1, z: p0.z + 1.5 }, true);
+      this.bodies[1].setLinvel({ x: 0, y: 0, z: 0 }, true);
+    }
+
     // персонажи
     const inputs = [in1, in2];
     for (let i = 0; i < 2; i++) {
       const body = this.bodies[i];
+      if (this.flyMode && i === 0) {
+        if (!this.gravityOff) { body.setGravityScale(0, true); this.gravityOff = true; }
+        body.setLinvel({
+          x: inputs[i].wx * GAME_CONFIG.SPEED,
+          y: inputs[i].up ? GAME_CONFIG.SPEED : inputs[i].down ? -GAME_CONFIG.SPEED : 0,
+          z: inputs[i].wz * GAME_CONFIG.SPEED,
+        }, true);
+        continue;
+      }
+      if (this.gravityOff && i === 0) { body.setGravityScale(1, true); this.gravityOff = false; }
       const v = body.linvel();
       body.setLinvel({ x: inputs[i].wx * GAME_CONFIG.SPEED, y: v.y, z: inputs[i].wz * GAME_CONFIG.SPEED }, true);
     }
@@ -157,11 +186,11 @@ export class Sim {
       this.wasGrounded[i] = grounded;
     }
 
-    // E — подтяжка напарника на цепи
+    // E — подтяжка напарника на цепи (в соло некого тянуть)
     const p0 = this.bodies[0].translation();
     const p1 = this.bodies[1].translation();
     const dist = Math.hypot(p0.x - p1.x, p0.y - p1.y, p0.z - p1.z);
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; this.solo ? false : i < 2; i++) {
       if (!inputs[i].pull) continue;
       const me = this.bodies[i];
       const other = this.bodies[1 - i];
@@ -180,8 +209,9 @@ export class Sim {
       }
     }
 
-    // чекпоинты: стоим на флаговой платформе
-    for (let i = 0; i < 2; i++) {
+    // чекпоинты: стоим на флаговой платформе (в соло считается только игрок)
+    const who: number[] = this.solo ? [0] : [0, 1];
+    for (const i of who) {
       const { grounded, hit } = this.isGrounded(this.bodies[i]);
       if (!grounded || !hit) continue;
       const order = this.cpColliderToIdx.get(hit.handle);
@@ -191,22 +221,44 @@ export class Sim {
       }
     }
 
-    // лава ползёт вверх
-    this.lavaY += GAME_CONFIG.LAVA_SPEED * dt;
+    // лава ползёт вверх (L — стоит)
+    if (!this.lavaPaused) this.lavaY += GAME_CONFIG.LAVA_SPEED * dt;
 
-    // смерть от лавы — оба на чекпоинт (как в Chained Together: штраф всем)
-    const dead =
-      p0.y - GAME_CONFIG.CHAR_HALF_HEIGHT - GAME_CONFIG.CHAR_RADIUS < this.lavaY ||
-      p1.y - GAME_CONFIG.CHAR_HALF_HEIGHT - GAME_CONFIG.CHAR_RADIUS < this.lavaY;
+    // смерть от лавы — оба на чекпоинт (как в Chained Together: штраф всем).
+    // В соло болванка не считается; в полёте лава не жжёт.
+    const p0dead = p0.y - GAME_CONFIG.CHAR_HALF_HEIGHT - GAME_CONFIG.CHAR_RADIUS < this.lavaY;
+    const p1dead = p1.y - GAME_CONFIG.CHAR_HALF_HEIGHT - GAME_CONFIG.CHAR_RADIUS < this.lavaY;
+    const dead = this.solo ? p0dead && !this.flyMode : p0dead || p1dead;
     if (dead) this.respawn();
 
-    // победа: оба на вершине
+    // победа: оба на вершине (в соло — только игрок)
     const onTop = (p: { x: number; y: number; z: number }) =>
       p.y > this.layout.topY + 0.6 && Math.abs(p.x) < 7 && Math.abs(p.z) < 7;
-    if (onTop(p0) && onTop(p1)) {
+    if (this.solo ? onTop(p0) : onTop(p0) && onTop(p1)) {
       this.over = true;
       this.onEvent("win");
     }
+  }
+
+  /** Телепорт к чекпоинту по порядковому номеру (тест-режим, без штрафа). */
+  teleportToCheckpoint(order: number): void {
+    const maxOrder = this.layout.checkpoints.length - 1;
+    const o = Math.max(0, Math.min(maxOrder, order));
+    const cp = this.layout.platforms[this.layout.checkpoints[o]];
+    this.cpIdx = Math.max(this.cpIdx, o);
+    for (let i = 0; i < 2; i++) {
+      this.bodies[i].setTranslation(
+        { x: cp.x + (i === 0 ? -1.2 : 1.2), y: cp.y + cp.hy + 1.2, z: cp.z },
+        true,
+      );
+      this.bodies[i].setLinvel({ x: 0, y: 0, z: 0 }, true);
+    }
+    this.lavaY = Math.min(this.lavaY, cp.y - GAME_CONFIG.LAVA_RESET_GAP);
+  }
+
+  /** Вернуться на текущий чекпоинт без начисления падения. */
+  respawnQuiet(): void {
+    this.teleportToCheckpoint(this.cpIdx);
   }
 
   private respawn(): void {
